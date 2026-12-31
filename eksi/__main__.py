@@ -3,9 +3,9 @@ import asyncio
 import sys
 
 from eksi import __version__
-from eksi.client import EksiError
 from eksi.color import RED, set_color
 from eksi.eksi import Eksi
+from eksi.errors import EksiError
 
 
 def _positive_int(value: str) -> int:

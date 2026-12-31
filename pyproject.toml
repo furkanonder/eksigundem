@@ -35,12 +35,12 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
-    "Programming Language :: Python :: Implementation :: PyPy",
 ]
 dependencies = [
     "beautifulsoup4>=4.14.3",
     "httpx>=0.28.1",
     "lxml>=6.0.2",
+    "pyside6-webengine>=6.12",
 ]
 
 [project.optional-dependencies]

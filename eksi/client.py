@@ -5,7 +5,9 @@ from bs4 import BeautifulSoup as Soup
 from bs4 import Tag
 import httpx
 
-from eksi import session
+from eksi import session, terminal
+from eksi.color import CYAN, set_color
+from eksi.errors import CloudflareError, EksiError
 
 BASE_URL: Final = "https://eksisozluk.com"
 
@@ -22,13 +24,21 @@ TOPIC_CONTINUE_LINK: Final = ".quick-index-continue-link-container a"
 ERROR_MESSAGES: Final = {404: "Sayfa bulunamadı!", 403: "Erişim engellendi!"}
 
 
-class EksiError(Exception):
-    pass
+def is_challenge(response: httpx.Response) -> bool:
+    if response.status_code != 403:
+        return False
+    return response.headers.get("cf-mitigated") == "challenge" or "cf_chl_opt" in response.text
 
 
 async def get_soup(url: str) -> Soup:
     try:
         response = await session.get_client().get(url)
+        if is_challenge(response):
+            terminal.flush(set_color(CYAN, "Cloudflare doğrulaması yapılıyor...\n"))
+            await session.refresh_clearance()
+            response = await session.get_client().get(url)
+            if is_challenge(response):
+                raise CloudflareError
         response.raise_for_status()
     except httpx.HTTPStatusError as e:
         code = e.response.status_code

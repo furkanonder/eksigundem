@@ -42,20 +42,27 @@ eksi
 
 | Tuş                   | Eylem                 |
 |-----------------------|-----------------------|
-| `Enter`               | 1 satır aşağı kaydır  |
-| `Space`               | Sayfa aşağı           |
-| `↑` (yukarı yön tuşu) | 1 satır yukarı kaydır |
-| `↓` (aşağı yön tuşu)  | 1 satır aşağı kaydır  |
+| `↓`, `Enter`          | 1 satır aşağı kaydır  |
+| `↑`                   | 1 satır yukarı kaydır |
+| `Page Down`, `Space`  | Sayfa aşağı           |
+| `Page Up`             | Sayfa yukarı          |
 | `Home`                | Sayfa başına git      |
 | `End`                 | Sayfa sonuna git      |
-| `Page Up`             | Sayfa yukarı          |
-| `Page Down`           | Sayfa aşağı           |
 | `i`                   | İlk sayfa             |
 | `o`                   | Önceki sayfa          |
 | `s`                   | Sonraki sayfa         |
 | `e`                   | En son sayfa          |
 | `g`                   | Gündem listesine dön  |
 | `Ctrl+C`              | Çıkış                 |
+
+## Cloudflare doğrulaması
+
+Ekşi Sözlük bazı durumlarda tarayıcıdan gelmeyen isteklere Cloudflare doğrulaması uygular. `eksi` bu doğrulamayı
+arka planda çalışan bir Qt WebEngine tarayıcısıyla geçer.
+
+Qt WebEngine'in kullandığı sistem kütüphaneleri eksikse dağıtımınızın paketini kurun:
+
+- Arch Linux: `sudo pacman -S --needed qt6-webengine`
 
 ## Değişiklik Günlüğü
 

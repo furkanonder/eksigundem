@@ -1,20 +1,22 @@
 import asyncio
 import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from bs4 import BeautifulSoup as Soup
 import httpx
 
-from eksi import client, terminal
+from eksi import client, session, terminal
 from eksi import pager as pager_mod
-from eksi.client import EksiError
 from eksi.color import GREEN, RED
 from eksi.eksi import Eksi
+from eksi.errors import CloudflareError, EksiError
 from eksi.pager import Pager, TopicSelector
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+CLEARANCE = ("Browser UA", "abc")
 
 
 def load_fixture(name: str) -> str:
@@ -31,7 +33,7 @@ def mock_session_client(response: Mock | None = None, exception: Exception | Non
 
 
 def status_error(status_code: int) -> httpx.HTTPStatusError:
-    request = httpx.Request("GET", "http://test.com")
+    request = httpx.Request("GET", client.BASE_URL)
     response = httpx.Response(status_code, request=request)
     return httpx.HTTPStatusError("error", request=request, response=response)
 
@@ -127,10 +129,10 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         mock_client = mock_session_client(response=mock_response)
 
         with patch("eksi.session.get_client", return_value=mock_client):
-            result = await client.get_soup("http://test.com")
+            result = await client.get_soup(client.BASE_URL)
 
         assert isinstance(result, Soup)
-        mock_client.get.assert_awaited_once_with("http://test.com")
+        mock_client.get.assert_awaited_once_with(client.BASE_URL)
         mock_response.raise_for_status.assert_called_once()
 
     async def test_get_soup_404_error(self):
@@ -139,7 +141,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         mock_client = mock_session_client(response=mock_response)
 
         with patch("eksi.session.get_client", return_value=mock_client), self.assertRaises(EksiError) as ctx:
-            await client.get_soup("http://test.com")
+            await client.get_soup(client.BASE_URL)
         assert f"{ctx.exception}" == "Sayfa bulunamadı!"
 
     async def test_get_soup_403_error(self):
@@ -148,7 +150,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         mock_client = mock_session_client(response=mock_response)
 
         with patch("eksi.session.get_client", return_value=mock_client), self.assertRaises(EksiError) as ctx:
-            await client.get_soup("http://test.com")
+            await client.get_soup(client.BASE_URL)
         assert f"{ctx.exception}" == "Erişim engellendi!"
 
     async def test_get_soup_500_error(self):
@@ -157,7 +159,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         mock_client = mock_session_client(response=mock_response)
 
         with patch("eksi.session.get_client", return_value=mock_client), self.assertRaises(EksiError) as ctx:
-            await client.get_soup("http://test.com")
+            await client.get_soup(client.BASE_URL)
         assert f"{ctx.exception}" == "Sunucu hatası! Lütfen daha sonra tekrar deneyin."
 
     async def test_get_soup_generic_http_error(self):
@@ -166,7 +168,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         mock_client = mock_session_client(response=mock_response)
 
         with patch("eksi.session.get_client", return_value=mock_client), self.assertRaises(EksiError) as ctx:
-            await client.get_soup("http://test.com")
+            await client.get_soup(client.BASE_URL)
         assert "429" in f"{ctx.exception}"
 
     async def test_get_soup_url_error(self):
@@ -174,7 +176,7 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         mock_client = mock_session_client(exception=httpx.ConnectError("Name resolution failed"))
 
         with patch("eksi.session.get_client", return_value=mock_client), self.assertRaises(EksiError) as ctx:
-            await client.get_soup("http://test.com")
+            await client.get_soup(client.BASE_URL)
         assert "Internet bağlantısı yok!" in f"{ctx.exception}"
 
     async def test_get_soup_generic_url_error(self):
@@ -182,8 +184,46 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
         mock_client = mock_session_client(exception=httpx.ConnectError("Connection refused"))
 
         with patch("eksi.session.get_client", return_value=mock_client), self.assertRaises(EksiError) as ctx:
-            await client.get_soup("http://test.com")
+            await client.get_soup(client.BASE_URL)
         assert "Bağlantı hatası:" in f"{ctx.exception}"
+
+    async def test_get_soup_challenge_refreshes_and_retries(self):
+        """A challenge, found by its header or its page body, gets one clearance refresh and one retry of the URL."""
+        request = httpx.Request("GET", client.BASE_URL)
+        page = httpx.Response(200, text="<html><body>ok</body></html>", request=request)
+        challenges = {
+            "header": httpx.Response(403, headers={"cf-mitigated": "challenge"}, request=request),
+            "body": httpx.Response(403, text="<script>window.cf_chl_opt = {}</script>", request=request),
+        }
+        for found_by, challenge in challenges.items():
+            mock_client = Mock(get=AsyncMock(side_effect=[challenge, page]))
+            with (
+                self.subTest(found_by=found_by),
+                patch("eksi.session.get_client", return_value=mock_client),
+                patch("eksi.session.refresh_clearance", new_callable=AsyncMock) as mock_refresh,
+                patch("eksi.client.terminal.flush"),
+            ):
+                result = await client.get_soup(client.BASE_URL)
+                assert result.body.text == "ok"
+                mock_refresh.assert_awaited_once()
+                assert mock_client.get.await_count == 2
+
+    async def test_get_soup_challenge_survives_refresh(self):
+        """A challenge on the retried request is reported as such, not as a plain access denial."""
+        request = httpx.Request("GET", client.BASE_URL)
+        challenge = httpx.Response(403, headers={"cf-mitigated": "challenge"}, request=request)
+        mock_client = Mock(get=AsyncMock(return_value=challenge))
+
+        with (
+            patch("eksi.session.get_client", return_value=mock_client),
+            patch("eksi.session.refresh_clearance", new_callable=AsyncMock),
+            patch("eksi.client.terminal.flush"),
+            self.assertRaises(CloudflareError) as ctx,
+        ):
+            await client.get_soup(client.BASE_URL)
+
+        assert f"{ctx.exception}" == CloudflareError.msg
+        assert mock_client.get.await_count == 2
 
     async def test_get_topic_page(self):
         """Should parse HTML fixture into (content, author, date) tuples."""
@@ -326,6 +366,37 @@ class TestClient(unittest.IsolatedAsyncioTestCase):
             _, _, _, current_page, page_count = await client.get_topic_page("/test--1?a=popular")
             assert current_page == 1
             assert page_count == 32
+
+
+class TestSession(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = Path(tmp.name) / "eksi" / "clearance.json"
+        patcher = patch.object(session, "CACHE_FILE", self.cache)
+        self.addCleanup(patcher.stop)
+        patcher.start()
+        self.addAsyncCleanup(self.reset_holder)
+
+    async def reset_holder(self):
+        """The holder is module state: a client left behind by a failed test must not leak into the next one."""
+        if (client := session._holder.client) is not None:
+            await client.aclose()
+        session._holder.client = None
+
+    @patch("eksi.session.get_clearance_from_browser", AsyncMock(return_value=CLEARANCE))
+    async def test_refresh_clearance_applies_and_caches(self):
+        """The browser's cookie and User-Agent reach the client and the cache, and the next session reuses them."""
+        session.open_session()
+        await session.refresh_clearance()
+        await session.close_session()
+
+        session.open_session()
+        reopened = session.get_client()
+
+        assert reopened.cookies["cf_clearance"] == "abc"
+        assert reopened.headers["User-Agent"] == "Browser UA"
+        assert self.cache.stat().st_mode & 0o777 == 0o600
 
 
 @patch("sys.stdout")
